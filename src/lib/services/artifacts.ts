@@ -10,6 +10,7 @@ import { PDFDocument } from "pdf-lib";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { getDbConnection } from "@/lib/db";
 import { ensureSeeded } from "@/lib/db/seed";
+import { getFirestoreDb, isFirestoreEnabled } from "@/lib/firebase";
 import { sanitizeFilename, sanitizeFolder } from "@/lib/security";
 import {
   deleteArtifactBytes,
@@ -32,7 +33,7 @@ export interface ArtifactRecord {
   mimeType: string;
   sizeBytes: number;
   storageKey: string;
-  storageBackend: "local" | "s3";
+  storageBackend: "local" | "s3" | "firestore";
   checksumSha256: string | null;
   previewArtifactId: string | null;
   metadata: Record<string, unknown> | null;
@@ -69,7 +70,7 @@ function mapArtifactRow(row: {
     mimeType: row.mimeType,
     sizeBytes: row.sizeBytes,
     storageKey: row.storageKey,
-    storageBackend: row.storageBackend as "local" | "s3",
+    storageBackend: row.storageBackend as "local" | "s3" | "firestore",
     checksumSha256: row.checksumSha256,
     previewArtifactId: row.previewArtifactId,
     metadata: row.metadataJson ? JSON.parse(row.metadataJson) : null,
@@ -111,37 +112,8 @@ export async function createArtifactFromBytes(params: {
     mimeType
   );
 
-  const { db, schema } = getDbConnection();
   const now = new Date();
-  await db.insert(schema.artifacts).values({
-    id: artifactId,
-    workspaceId: params.workspaceId,
-    userId: params.userId,
-    taskId: params.taskId ?? null,
-    filename: safeName,
-    folder: safeFolder,
-    mimeType,
-    sizeBytes: stored.sizeBytes,
-    storageKey: stored.storageKey,
-    storageBackend: stored.storageBackend,
-    checksumSha256: stored.checksumSha256,
-    previewArtifactId: params.previewArtifactId ?? null,
-    metadataJson: params.metadata ? JSON.stringify(params.metadata) : null,
-    verificationStatus: "unverified",
-    createdAt: now,
-  });
-
-  await recordAuditEvent({
-    workspaceId: params.workspaceId,
-    userId: params.userId,
-    actor: params.actor ?? "system",
-    action: "artifact.created",
-    resourceType: "artifact",
-    resourceId: artifactId,
-    details: { filename: safeName, sizeBytes: stored.sizeBytes, mimeType },
-  });
-
-  return {
+  const record: ArtifactRecord = {
     id: artifactId,
     workspaceId: params.workspaceId,
     userId: params.userId,
@@ -159,6 +131,45 @@ export async function createArtifactFromBytes(params: {
     verification: null,
     createdAt: now.toISOString(),
   };
+
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    await fsDb.collection("artifacts").doc(artifactId).set({
+      ...record,
+      deletedAt: null,
+    });
+  } else {
+    const { db, schema } = getDbConnection();
+    await db.insert(schema.artifacts).values({
+      id: artifactId,
+      workspaceId: params.workspaceId,
+      userId: params.userId,
+      taskId: params.taskId ?? null,
+      filename: safeName,
+      folder: safeFolder,
+      mimeType,
+      sizeBytes: stored.sizeBytes,
+      storageKey: stored.storageKey,
+      storageBackend: stored.storageBackend,
+      checksumSha256: stored.checksumSha256,
+      previewArtifactId: params.previewArtifactId ?? null,
+      metadataJson: params.metadata ? JSON.stringify(params.metadata) : null,
+      verificationStatus: "unverified",
+      createdAt: now,
+    });
+  }
+
+  await recordAuditEvent({
+    workspaceId: params.workspaceId,
+    userId: params.userId,
+    actor: params.actor ?? "system",
+    action: "artifact.created",
+    resourceType: "artifact",
+    resourceId: artifactId,
+    details: { filename: safeName, sizeBytes: stored.sizeBytes, mimeType },
+  });
+
+  return record;
 }
 
 export async function listArtifacts(params: {
@@ -167,6 +178,21 @@ export async function listArtifacts(params: {
   limit?: number;
 }): Promise<ArtifactRecord[]> {
   await ensureSeeded();
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    const snap = await fsDb
+      .collection("artifacts")
+      .where("workspaceId", "==", params.workspaceId)
+      .get();
+    let docs = snap.docs
+      .map((d) => d.data() as ArtifactRecord & { deletedAt?: string | null })
+      .filter((d) => !d.deletedAt);
+    if (params.taskId) {
+      docs = docs.filter((d) => d.taskId === params.taskId);
+    }
+    docs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return docs.slice(0, params.limit ?? 100);
+  }
   const { db, schema } = getDbConnection();
   const conditions = [
     eq(schema.artifacts.workspaceId, params.workspaceId),
@@ -191,6 +217,15 @@ export async function getArtifactById(
   workspaceId?: string
 ): Promise<ArtifactRecord | null> {
   await ensureSeeded();
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    const snap = await fsDb.collection("artifacts").doc(artifactId).get();
+    if (!snap.exists) return null;
+    const data = snap.data() as ArtifactRecord & { deletedAt?: string | null };
+    if (data.deletedAt) return null;
+    if (workspaceId && data.workspaceId !== workspaceId) return null;
+    return data;
+  }
   const { db, schema } = getDbConnection();
   const conditions = [
     eq(schema.artifacts.id, artifactId),
@@ -445,11 +480,16 @@ export async function inspectArtifact(
     inspection.inspectionError = err instanceof Error ? err.message : String(err);
   }
 
-  const { db, schema } = getDbConnection();
-  await db
-    .update(schema.artifacts)
-    .set({ metadataJson: JSON.stringify(inspection) })
-    .where(eq(schema.artifacts.id, artifact.id));
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    await fsDb.collection("artifacts").doc(artifact.id).update({ metadata: inspection });
+  } else {
+    const { db, schema } = getDbConnection();
+    await db
+      .update(schema.artifacts)
+      .set({ metadataJson: JSON.stringify(inspection) })
+      .where(eq(schema.artifacts.id, artifact.id));
+  }
 
   return inspection;
 }
@@ -570,14 +610,22 @@ export async function verifyArtifact(params: {
   }
 
   const verified = checks.length > 0 && checks.every((c) => c.passed);
-  const { db, schema } = getDbConnection();
-  await db
-    .update(schema.artifacts)
-    .set({
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    await fsDb.collection("artifacts").doc(params.artifactId).update({
       verificationStatus: verified ? "passed" : "failed",
-      verificationJson: JSON.stringify({ verified, checks }),
-    })
-    .where(eq(schema.artifacts.id, params.artifactId));
+      verification: { verified, checks },
+    });
+  } else {
+    const { db, schema } = getDbConnection();
+    await db
+      .update(schema.artifacts)
+      .set({
+        verificationStatus: verified ? "passed" : "failed",
+        verificationJson: JSON.stringify({ verified, checks }),
+      })
+      .where(eq(schema.artifacts.id, params.artifactId));
+  }
 
   return { verified, checks, inspection };
 }
@@ -592,11 +640,18 @@ export async function deleteArtifact(
   if (!artifact) return false;
 
   await deleteArtifactBytes(artifact.storageKey, artifact.storageBackend);
-  const { db, schema } = getDbConnection();
-  await db
-    .update(schema.artifacts)
-    .set({ deletedAt: new Date() })
-    .where(eq(schema.artifacts.id, artifact.id));
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    await fsDb.collection("artifacts").doc(artifact.id).update({
+      deletedAt: new Date().toISOString(),
+    });
+  } else {
+    const { db, schema } = getDbConnection();
+    await db
+      .update(schema.artifacts)
+      .set({ deletedAt: new Date() })
+      .where(eq(schema.artifacts.id, artifact.id));
+  }
 
   await recordAuditEvent({
     workspaceId,

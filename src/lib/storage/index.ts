@@ -9,10 +9,11 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { signArtifactToken } from "@/lib/security";
+import { getFirestoreDb, isFirestoreEnabled } from "@/lib/firebase";
 
 export interface StoredObjectResult {
   storageKey: string;
-  storageBackend: "local" | "s3";
+  storageBackend: "local" | "s3" | "firestore";
   sizeBytes: number;
   checksumSha256: string;
 }
@@ -88,6 +89,33 @@ export async function putArtifactBytes(
     };
   }
 
+  if (isFirestoreEnabled()) {
+    const db = getFirestoreDb();
+    const chunkSize = 600_000;
+    const totalChunks = Math.max(1, Math.ceil(data.length / chunkSize));
+    const docRef = db.collection("artifact_blobs").doc(artifactId);
+    await docRef.set({
+      storageKey,
+      mimeType,
+      sizeBytes: data.length,
+      totalChunks,
+      createdAt: Date.now(),
+    });
+    for (let i = 0; i < totalChunks; i++) {
+      const slice = data.subarray(i * chunkSize, (i + 1) * chunkSize);
+      await docRef.collection("chunks").doc(String(i)).set({
+        index: i,
+        dataBase64: slice.toString("base64"),
+      });
+    }
+    return {
+      storageKey,
+      storageBackend: "firestore",
+      sizeBytes: data.length,
+      checksumSha256,
+    };
+  }
+
   const root = getLocalStorageRoot();
   const fullPath = path.resolve(root, storageKey);
   if (!fullPath.startsWith(root + path.sep)) {
@@ -106,8 +134,24 @@ export async function putArtifactBytes(
 
 export async function getArtifactBytes(
   storageKey: string,
-  storageBackend: "local" | "s3"
+  storageBackend: "local" | "s3" | "firestore"
 ): Promise<Buffer> {
+  if (storageBackend === "firestore") {
+    const db = getFirestoreDb();
+    const parts = storageKey.split("/");
+    const artifactId = parts[1] || storageKey;
+    const docRef = db.collection("artifact_blobs").doc(artifactId);
+    const snap = await docRef.get();
+    if (!snap.exists) throw new Error("Artifact blob not found in Firestore");
+    const totalChunks = Number(snap.data()?.totalChunks || 1);
+    const buffers: Buffer[] = [];
+    for (let i = 0; i < totalChunks; i++) {
+      const chunkSnap = await docRef.collection("chunks").doc(String(i)).get();
+      const b64 = chunkSnap.data()?.dataBase64;
+      if (b64) buffers.push(Buffer.from(b64, "base64"));
+    }
+    return Buffer.concat(buffers);
+  }
   if (storageBackend === "s3") {
     const client = getS3Client();
     const resp = await client.send(
@@ -131,8 +175,18 @@ export async function getArtifactBytes(
 
 export async function deleteArtifactBytes(
   storageKey: string,
-  storageBackend: "local" | "s3"
+  storageBackend: "local" | "s3" | "firestore"
 ): Promise<void> {
+  if (storageBackend === "firestore") {
+    const db = getFirestoreDb();
+    const parts = storageKey.split("/");
+    const artifactId = parts[1] || storageKey;
+    const docRef = db.collection("artifact_blobs").doc(artifactId);
+    const chunks = await docRef.collection("chunks").get();
+    await Promise.all(chunks.docs.map((d) => d.ref.delete()));
+    await docRef.delete();
+    return;
+  }
   if (storageBackend === "s3") {
     const client = getS3Client();
     await client.send(
@@ -153,7 +207,7 @@ export async function deleteArtifactBytes(
 export async function getSignedDownloadUrl(
   artifactId: string,
   storageKey: string,
-  storageBackend: "local" | "s3",
+  storageBackend: "local" | "s3" | "firestore",
   ttlSeconds = 3600
 ): Promise<{ url: string; expiresAt: string }> {
   const expiresAtMs = Date.now() + ttlSeconds * 1000;

@@ -1,4 +1,5 @@
 import { getDbConnection } from "./index";
+import { getFirestoreDb, isFirestoreEnabled } from "@/lib/firebase";
 
 const DEFAULT_TOOLS = [
   {
@@ -79,6 +80,22 @@ let seeded = false;
 
 export async function ensureSeeded(): Promise<void> {
   if (seeded) return;
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    const existing = await fsDb.collection("tool_registry").limit(1).get();
+    if (existing.empty) {
+      const batch = fsDb.batch();
+      for (const tool of DEFAULT_TOOLS) {
+        batch.set(fsDb.collection("tool_registry").doc(tool.name), {
+          ...tool,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      await batch.commit();
+    }
+    seeded = true;
+    return;
+  }
   const { db, schema } = getDbConnection();
 
   await db

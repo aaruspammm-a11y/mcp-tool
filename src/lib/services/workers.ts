@@ -1,6 +1,7 @@
 import { desc, eq } from "drizzle-orm";
 import { getDbConnection } from "@/lib/db";
 import { ensureSeeded } from "@/lib/db/seed";
+import { getFirestoreDb, isFirestoreEnabled } from "@/lib/firebase";
 import { listTasks } from "./tasks";
 
 export interface WorkerCapabilities {
@@ -85,8 +86,27 @@ export async function registerWorker(params: {
   allowedApps?: string[];
 }): Promise<WorkerRecord> {
   await ensureSeeded();
-  const { db, schema } = getDbConnection();
   const now = new Date();
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    const record: WorkerRecord = {
+      id: params.id,
+      name: params.name,
+      workerType: params.workerType,
+      status: "online",
+      hostname: params.hostname ?? null,
+      platform: params.platform ?? null,
+      capabilities: params.capabilities,
+      allowedFolders: params.allowedFolders ?? [],
+      allowedApps: params.allowedApps ?? [],
+      currentTaskId: null,
+      lastHeartbeatAt: now.toISOString(),
+      createdAt: now.toISOString(),
+    };
+    await fsDb.collection("workers").doc(params.id).set(record, { merge: true });
+    return record;
+  }
+  const { db, schema } = getDbConnection();
 
   const existing = await db
     .select()
@@ -149,6 +169,18 @@ export async function heartbeatWorker(params: {
   status?: "online" | "busy" | "paused";
   currentTaskId?: string | null;
 }): Promise<void> {
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    await fsDb.collection("workers").doc(params.id).set(
+      {
+        status: params.status ?? "online",
+        currentTaskId: params.currentTaskId ?? null,
+        lastHeartbeatAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+    return;
+  }
   const { db, schema } = getDbConnection();
   await db
     .update(schema.workers)
@@ -162,6 +194,18 @@ export async function heartbeatWorker(params: {
 
 export async function listWorkers(): Promise<WorkerRecord[]> {
   await ensureSeeded();
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    const snap = await fsDb.collection("workers").get();
+    return snap.docs
+      .map((d) => {
+        const w = d.data() as WorkerRecord;
+        const lastMs = new Date(w.lastHeartbeatAt).getTime();
+        const isStale = Date.now() - lastMs > WORKER_STALE_MS && w.status !== "paused";
+        return { ...w, status: isStale ? ("offline" as const) : w.status };
+      })
+      .sort((a, b) => b.lastHeartbeatAt.localeCompare(a.lastHeartbeatAt));
+  }
   const { db, schema } = getDbConnection();
   const rows = await db
     .select()
@@ -172,12 +216,32 @@ export async function listWorkers(): Promise<WorkerRecord[]> {
 
 export async function listTools() {
   await ensureSeeded();
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    const snap = await fsDb.collection("tool_registry").get();
+    return snap.docs.map((d) => d.data() as {
+      name: string;
+      category: string;
+      description: string;
+      enabled: boolean;
+      requiresApproval: boolean;
+      environment: string;
+    });
+  }
   const { db, schema } = getDbConnection();
   return db.select().from(schema.toolRegistry);
 }
 
 export async function setToolEnabled(name: string, enabled: boolean) {
   await ensureSeeded();
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    await fsDb.collection("tool_registry").doc(name).update({
+      enabled,
+      updatedAt: new Date().toISOString(),
+    });
+    return;
+  }
   const { db, schema } = getDbConnection();
   await db
     .update(schema.toolRegistry)
@@ -266,7 +330,11 @@ export async function getWorkspaceStatus(workspaceId: string) {
   return {
     health: onlineWorkers.length > 0 ? "healthy" : "degraded_no_workers",
     serviceVersion: "1.0.0",
-    storageBackend: process.env.S3_BUCKET ? "s3" : "local",
+    storageBackend: process.env.S3_BUCKET
+      ? "s3"
+      : isFirestoreEnabled()
+      ? "firestore"
+      : "local",
     storageAvailable: true,
     workers: {
       total: workersList.length,

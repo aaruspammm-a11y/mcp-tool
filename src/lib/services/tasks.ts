@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { and, asc, desc, eq, inArray, or } from "drizzle-orm";
 import { getDbConnection } from "@/lib/db";
 import { ensureSeeded } from "@/lib/db/seed";
+import { getFirestoreDb, isFirestoreEnabled } from "@/lib/firebase";
 import { recordAuditEvent } from "./audit";
 
 export type TaskType =
@@ -114,9 +115,50 @@ export async function createTask(params: {
   actor?: "mcp" | "dashboard" | "system";
 }): Promise<TaskRecord> {
   await ensureSeeded();
-  const { db, schema } = getDbConnection();
   const taskId = `task_${crypto.randomUUID()}`;
   const now = new Date();
+
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    const record: TaskRecord = {
+      id: taskId,
+      workspaceId: params.workspaceId,
+      userId: params.userId,
+      type: params.type,
+      environment: params.environment,
+      status: "queued",
+      stage: "queued",
+      progress: 0,
+      description: params.description ?? null,
+      payload: params.payload,
+      result: null,
+      errorMessage: null,
+      exitCode: null,
+      durationMs: null,
+      workerId: null,
+      targetWorkerType: params.targetWorkerType ?? "any",
+      attemptCount: 0,
+      maxAttempts: params.maxAttempts ?? 2,
+      cancelRequested: false,
+      createdAt: now.toISOString(),
+      startedAt: null,
+      completedAt: null,
+    };
+    await fsDb.collection("tasks").doc(taskId).set(record);
+    await appendTaskLog(taskId, "system", `Task ${taskId} queued (${params.type}/${params.environment})`);
+    await recordAuditEvent({
+      workspaceId: params.workspaceId,
+      userId: params.userId,
+      actor: params.actor ?? "system",
+      action: "task.created",
+      resourceType: "task",
+      resourceId: taskId,
+      details: { type: params.type, environment: params.environment },
+    });
+    return record;
+  }
+
+  const { db, schema } = getDbConnection();
 
   await db.insert(schema.tasks).values({
     id: taskId,
@@ -158,6 +200,14 @@ export async function getTaskById(
   workspaceId?: string
 ): Promise<TaskRecord | null> {
   await ensureSeeded();
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    const snap = await fsDb.collection("tasks").doc(taskId).get();
+    if (!snap.exists) return null;
+    const data = snap.data() as TaskRecord;
+    if (workspaceId && data.workspaceId !== workspaceId) return null;
+    return data;
+  }
   const { db, schema } = getDbConnection();
   const conditions = [eq(schema.tasks.id, taskId)];
   if (workspaceId) {
@@ -179,6 +229,19 @@ export async function listTasks(params: {
   limit?: number;
 }): Promise<TaskRecord[]> {
   await ensureSeeded();
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    const snap = await fsDb
+      .collection("tasks")
+      .where("workspaceId", "==", params.workspaceId)
+      .get();
+    let docs = snap.docs.map((d) => d.data() as TaskRecord);
+    if (params.status) {
+      docs = docs.filter((d) => d.status === params.status);
+    }
+    docs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return docs.slice(0, params.limit ?? 50);
+  }
   const { db, schema } = getDbConnection();
   const conditions = [eq(schema.tasks.workspaceId, params.workspaceId)];
   if (params.status) {
@@ -201,13 +264,26 @@ export async function appendTaskLog(
   message: string
 ): Promise<void> {
   if (!message) return;
+  const id = `log_${crypto.randomUUID()}`;
+  const now = new Date();
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    await fsDb.collection("task_logs").doc(id).set({
+      id,
+      taskId,
+      stream,
+      message: message.slice(0, 32768),
+      createdAt: now.toISOString(),
+    });
+    return;
+  }
   const { db, schema } = getDbConnection();
   await db.insert(schema.taskLogs).values({
-    id: `log_${crypto.randomUUID()}`,
+    id,
     taskId,
     stream,
     message: message.slice(0, 32768),
-    createdAt: new Date(),
+    createdAt: now,
   });
 }
 
@@ -219,6 +295,34 @@ export async function getTaskLogs(
   total: number;
   hasMore: boolean;
 }> {
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    const snap = await fsDb
+      .collection("task_logs")
+      .where("taskId", "==", taskId)
+      .get();
+    let docs = snap.docs.map(
+      (d) =>
+        d.data() as {
+          id: string;
+          stream: string;
+          message: string;
+          createdAt: string;
+        }
+    );
+    if (options?.stream) {
+      docs = docs.filter((d) => d.stream === options.stream);
+    }
+    docs.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    const offset = options?.offset ?? 0;
+    const limit = options?.limit ?? 200;
+    const sliced = docs.slice(offset, offset + limit);
+    return {
+      logs: sliced,
+      total: docs.length,
+      hasMore: offset + limit < docs.length,
+    };
+  }
   const { db, schema } = getDbConnection();
   const conditions = [eq(schema.taskLogs.taskId, taskId)];
   if (options?.stream) {
@@ -269,26 +373,43 @@ export async function cancelTask(
     };
   }
 
-  const { db, schema } = getDbConnection();
   const now = new Date();
-  if (task.status === "queued") {
-    await db
-      .update(schema.tasks)
-      .set({
-        status: "cancelled",
-        stage: "cancelled",
-        cancelRequested: true,
-        completedAt: now,
-      })
-      .where(eq(schema.tasks.id, taskId));
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    await fsDb.collection("tasks").doc(taskId).update(
+      task.status === "queued"
+        ? {
+            status: "cancelled",
+            stage: "cancelled",
+            cancelRequested: true,
+            completedAt: now.toISOString(),
+          }
+        : {
+            cancelRequested: true,
+            stage: "cancelling",
+          }
+    );
   } else {
-    await db
-      .update(schema.tasks)
-      .set({
-        cancelRequested: true,
-        stage: "cancelling",
-      })
-      .where(eq(schema.tasks.id, taskId));
+    const { db, schema } = getDbConnection();
+    if (task.status === "queued") {
+      await db
+        .update(schema.tasks)
+        .set({
+          status: "cancelled",
+          stage: "cancelled",
+          cancelRequested: true,
+          completedAt: now,
+        })
+        .where(eq(schema.tasks.id, taskId));
+    } else {
+      await db
+        .update(schema.tasks)
+        .set({
+          cancelRequested: true,
+          stage: "cancelling",
+        })
+        .where(eq(schema.tasks.id, taskId));
+    }
   }
 
   await appendTaskLog(taskId, "system", `Cancellation requested by ${actor}`);
@@ -317,6 +438,53 @@ export async function claimNextTask(
   workerType: "cloud" | "local-mac"
 ): Promise<TaskRecord | null> {
   await ensureSeeded();
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    const snap = await fsDb
+      .collection("tasks")
+      .where("status", "==", "queued")
+      .get();
+    const candidates = snap.docs
+      .map((d) => d.data() as TaskRecord)
+      .filter(
+        (t) => t.targetWorkerType === "any" || t.targetWorkerType === workerType
+      )
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    if (candidates.length === 0) return null;
+    const candidate = candidates[0];
+    const nowIso = new Date().toISOString();
+    const claimed = await fsDb.runTransaction(async (tx) => {
+      const ref = fsDb.collection("tasks").doc(candidate.id);
+      const latest = await tx.get(ref);
+      const data = latest.data() as TaskRecord | undefined;
+      if (!data || data.status !== "queued") return null;
+      const updated: TaskRecord = {
+        ...data,
+        status: "running",
+        stage: "starting",
+        progress: 5,
+        workerId,
+        attemptCount: data.attemptCount + 1,
+        startedAt: nowIso,
+      };
+      tx.update(ref, {
+        status: "running",
+        stage: "starting",
+        progress: 5,
+        workerId,
+        attemptCount: updated.attemptCount,
+        startedAt: nowIso,
+      });
+      return updated;
+    });
+    if (!claimed) return null;
+    await appendTaskLog(
+      candidate.id,
+      "system",
+      `Claimed by worker ${workerId} (${workerType}), attempt ${claimed.attemptCount}`
+    );
+    return claimed;
+  }
   const { db, schema } = getDbConnection();
 
   const queued = await db
@@ -378,12 +546,21 @@ export async function updateTaskProgress(
   stage: string,
   progress: number
 ): Promise<void> {
+  const clamped = Math.max(0, Math.min(100, Math.round(progress)));
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    await fsDb.collection("tasks").doc(taskId).update({
+      stage,
+      progress: clamped,
+    });
+    return;
+  }
   const { db, schema } = getDbConnection();
   await db
     .update(schema.tasks)
     .set({
       stage,
-      progress: Math.max(0, Math.min(100, Math.round(progress))),
+      progress: clamped,
     })
     .where(eq(schema.tasks.id, taskId));
 }
@@ -398,8 +575,22 @@ export async function completeTask(
     errorMessage?: string | null;
   }
 ): Promise<void> {
-  const { db, schema } = getDbConnection();
   const now = new Date();
+  if (isFirestoreEnabled()) {
+    const fsDb = getFirestoreDb();
+    await fsDb.collection("tasks").doc(taskId).update({
+      status: params.status,
+      stage: params.status,
+      ...(params.status === "completed" ? { progress: 100 } : {}),
+      exitCode: params.exitCode ?? null,
+      durationMs: params.durationMs ?? null,
+      result: params.result ?? null,
+      errorMessage: params.errorMessage ?? null,
+      completedAt: now.toISOString(),
+    });
+    return;
+  }
+  const { db, schema } = getDbConnection();
 
   await db
     .update(schema.tasks)
