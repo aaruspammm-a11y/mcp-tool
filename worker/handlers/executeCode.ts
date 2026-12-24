@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import {
   collectOutputArtifacts,
@@ -38,7 +39,8 @@ export async function handleExecuteCode(params: {
 
   if (language === "python") {
     scriptName = "__run_script.py";
-    cmd = "python3";
+    const venvPy = path.resolve(process.cwd(), "worker/.venv/bin/python3");
+    cmd = fs.existsSync(venvPy) ? venvPy : "python3";
     args = [scriptName];
   } else if (language === "javascript") {
     const looksLikeEsm = /^\s*(import|export)\b/m.test(code);

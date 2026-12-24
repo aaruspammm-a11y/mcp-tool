@@ -10,6 +10,8 @@ import { handleRunCommand } from "./handlers/runCommand";
 import { handleProcessFile, InputArtifactData } from "./handlers/processFile";
 import { handleRenderHtml } from "./handlers/renderHtml";
 import { handleRenderVideo } from "./handlers/renderVideo";
+import { handleEditVideo } from "./handlers/editVideo";
+import { handleCompositeImage } from "./handlers/compositeImage";
 
 const API_BASE = (process.env.WORKSPACE_API_URL || "http://localhost:3000").replace(
   /\/+$/,
@@ -107,6 +109,14 @@ async function executeTask(task: {
     if (task.payload.audioArtifactId) {
       inputIds.add(String(task.payload.audioArtifactId));
     }
+    if (task.payload.backgroundArtifactId) {
+      inputIds.add(String(task.payload.backgroundArtifactId));
+    }
+    if (Array.isArray(task.payload.layers)) {
+      for (const l of task.payload.layers as Array<{ artifactId?: string }>) {
+        if (l.artifactId) inputIds.add(l.artifactId);
+      }
+    }
 
     const inputs: InputArtifactData[] = [];
     for (const artId of inputIds) {
@@ -150,6 +160,20 @@ async function executeTask(task: {
         inputs,
         onLog,
         isCancelled,
+      });
+    } else if (task.type === "edit_video") {
+      result = await handleEditVideo({
+        sandbox,
+        payload: task.payload,
+        inputs,
+        onLog,
+        isCancelled,
+      });
+    } else if (task.type === "composite_image") {
+      result = await handleCompositeImage({
+        payload: task.payload,
+        inputs,
+        onLog,
       });
     } else {
       result = {

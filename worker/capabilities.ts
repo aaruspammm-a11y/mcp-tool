@@ -58,8 +58,12 @@ export async function getChromeBinaryPath(): Promise<string | null> {
 }
 
 export async function probeWorkerCapabilities(): Promise<WorkerCapabilities> {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const venvPy = path.resolve(process.cwd(), "worker/.venv/bin/python3");
+  const hasVenv = fs.existsSync(venvPy);
   const [python, node, ffmpegBin, chromeBin] = await Promise.all([
-    probeBinary("python3", ["--version"]),
+    probeBinary(hasVenv ? venvPy : "python3", ["--version"]),
     probeBinary("node", ["--version"]),
     getFfmpegBinaryPath(),
     getChromeBinaryPath(),
@@ -112,6 +116,9 @@ export async function probeWorkerCapabilities(): Promise<WorkerCapabilities> {
       "archiver",
       "fast-xml-parser",
       ...(ffmpeg.available ? ["ffmpeg-static", "ffprobe-static"] : []),
+      ...(hasVenv
+        ? ["pillow", "numpy", "opencv-python-headless", "matplotlib", "reportlab"]
+        : []),
     ],
   };
 }

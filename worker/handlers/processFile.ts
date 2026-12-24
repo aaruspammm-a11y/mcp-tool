@@ -7,7 +7,7 @@ import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import archiver from "archiver";
 import { PassThrough } from "node:stream";
 import { sanitizeFilename } from "../../src/lib/security";
-import { getFfmpegBinaryPath } from "../capabilities";
+import { getFfmpegBinaryPath, getFfprobeBinaryPath } from "../capabilities";
 import {
   collectOutputArtifacts,
   runSandboxedProcess,
@@ -325,6 +325,7 @@ export async function handleProcessFile(params: {
     if (
       operation === "extract_audio" ||
       operation === "extract_frames" ||
+      operation === "extract_contact_sheet" ||
       operation === "transcode_media"
     ) {
       const ffmpeg = await getFfmpegBinaryPath();
@@ -350,6 +351,45 @@ export async function handleProcessFile(params: {
       } else if (operation === "extract_frames") {
         const fps = parameters.fps ? String(Number(parameters.fps)) : "1";
         args = ["-y", "-i", primary.filename, "-vf", `fps=${fps}`, "frame_%04d.png"];
+      } else if (operation === "extract_contact_sheet") {
+        const cols = Math.min(5, Math.max(2, Number(parameters.columns || 3)));
+        const rows = Math.min(5, Math.max(2, Number(parameters.rows || 3)));
+        const totalFrames = cols * rows;
+        let duration = 9;
+        try {
+          const ffprobe = await getFfprobeBinaryPath();
+          if (ffprobe) {
+            const { execFile } = await import("node:child_process");
+            const { promisify } = await import("node:util");
+            const { stdout } = await promisify(execFile)(ffprobe, [
+              "-v",
+              "quiet",
+              "-show_entries",
+              "format=duration",
+              "-of",
+              "default=noprint_wrappers=1:nokey=1",
+              inPath,
+            ]);
+            const parsedDur = Number(stdout.trim());
+            if (Number.isFinite(parsedDur) && parsedDur > 0) duration = parsedDur;
+          }
+        } catch {
+          // fallback
+        }
+        const fps = (totalFrames / Math.max(0.5, duration)).toFixed(4);
+        const outName = sanitizeFilename(
+          outputFilenameRaw || `${baseName}_contact_sheet.png`
+        );
+        args = [
+          "-y",
+          "-i",
+          primary.filename,
+          "-vf",
+          `fps=${fps},scale=360:-1,tile=${cols}x${rows}`,
+          "-frames:v",
+          "1",
+          outName,
+        ];
       } else {
         const ext = outputFormat || "mp4";
         const outName = sanitizeFilename(outputFilenameRaw || `${baseName}.${ext}`);

@@ -10,7 +10,9 @@ export type TaskType =
   | "run_command"
   | "process_file"
   | "render_html"
-  | "render_video";
+  | "render_video"
+  | "edit_video"
+  | "composite_image";
 
 export type TaskEnvironment =
   | "python"

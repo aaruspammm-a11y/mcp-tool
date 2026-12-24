@@ -36,6 +36,7 @@ yarn-error.log*
 # local data & sandbox
 /.data
 /worker/sandbox
+/worker/.venv
 /*.db
 /*.sqlite
 

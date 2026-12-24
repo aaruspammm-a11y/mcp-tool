@@ -160,6 +160,14 @@ export default function DashboardApp() {
     inspection?: Record<string, unknown>;
     downloadUrl?: string;
   } | null>(null);
+  const [googleStatus, setGoogleStatus] = useState<{
+    configured: boolean;
+    connected: boolean;
+    email: string | null;
+    clientId: string;
+  } | null>(null);
+  const [googleClientId, setGoogleClientId] = useState("");
+  const [googleClientSecret, setGoogleClientSecret] = useState("");
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
@@ -168,18 +176,23 @@ export default function DashboardApp() {
   const refreshAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [st, tk, ar, wk, tl] = await Promise.all([
+      const [st, tk, ar, wk, tl, gd] = await Promise.all([
         fetch("/api/workspace/status").then((r) => r.json()),
         fetch("/api/tasks?limit=50").then((r) => r.json()),
         fetch("/api/artifacts?limit=50").then((r) => r.json()),
         fetch("/api/workers").then((r) => r.json()),
         fetch("/api/tools").then((r) => r.json()),
+        fetch("/api/integrations/google/status").then((r) => r.json()),
       ]);
       if (st && !st.error) setStatus(st);
       if (tk?.tasks) setTasks(tk.tasks);
       if (ar?.artifacts) setArtifacts(ar.artifacts);
       if (wk?.workers) setWorkers(wk.workers);
       if (tl?.tools) setTools(tl.tools);
+      if (gd && !gd.error) {
+        setGoogleStatus(gd);
+        if (gd.clientId && !googleClientId) setGoogleClientId(gd.clientId);
+      }
     } finally {
       setLoading(false);
     }
@@ -804,6 +817,101 @@ export default function DashboardApp() {
                     {status ? formatBytes(status.limits.maxArtifactSizeBytes) : "-"}
                   </span>
                 </p>
+              </div>
+
+              <div className="p-5 rounded-xl border border-[var(--border)] bg-[var(--surface)] space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-semibold">
+                      Google Drive Integration
+                    </h3>
+                    <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                      Let ChatGPT import large videos/files from Google Drive and export finished renders back to Drive.
+                    </p>
+                  </div>
+                  <StatusBadge
+                    status={googleStatus?.connected ? "online" : "offline"}
+                  />
+                </div>
+
+                {googleStatus?.connected && (
+                  <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs flex items-center justify-between">
+                    <span>
+                      Connected as <strong>{googleStatus.email || "Google Account"}</strong>
+                    </span>
+                    <button
+                      onClick={async () => {
+                        await fetch("/api/integrations/google/status", {
+                          method: "DELETE",
+                        });
+                        void refreshAll();
+                      }}
+                      className="text-rose-400 hover:underline"
+                    >
+                      Disconnect
+                    </button>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <label className="block text-[var(--text-muted)] mb-1">
+                      Google OAuth Client ID
+                    </label>
+                    <input
+                      type="text"
+                      value={googleClientId}
+                      onChange={(e) => setGoogleClientId(e.target.value)}
+                      placeholder="xxx.apps.googleusercontent.com"
+                      className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[var(--text-muted)] mb-1">
+                      Google OAuth Client Secret
+                    </label>
+                    <input
+                      type="password"
+                      value={googleClientSecret}
+                      onChange={(e) => setGoogleClientSecret(e.target.value)}
+                      placeholder="GOCSPX-..."
+                      className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 text-xs">
+                  <button
+                    onClick={async () => {
+                      await fetch("/api/integrations/google/config", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          clientId: googleClientId,
+                          clientSecret: googleClientSecret,
+                        }),
+                      });
+                      void refreshAll();
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] font-medium"
+                  >
+                    Save Credentials
+                  </button>
+                  <a
+                    href="/api/integrations/google/connect"
+                    className="px-3.5 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-500 font-medium"
+                  >
+                    Connect Google Drive
+                  </a>
+                  <span className="text-[var(--text-muted)]">
+                    Redirect URI:{" "}
+                    <code>
+                      {typeof window !== "undefined"
+                        ? `${window.location.origin}/api/integrations/google/callback`
+                        : "/api/integrations/google/callback"}
+                    </code>
+                  </span>
+                </div>
               </div>
             </div>
           )}

@@ -23,6 +23,13 @@ import {
   listTools,
 } from "@/lib/services/workers";
 import { tryInlineExecution } from "@/lib/services/inlineExecutor";
+import {
+  createDriveFolder,
+  downloadDriveFile,
+  getGoogleDriveConfig,
+  listDriveFiles,
+  uploadDriveFile,
+} from "@/lib/services/googleDrive";
 import { getSignedUploadUrl } from "@/lib/storage";
 
 type McpContentBlock =
@@ -423,6 +430,7 @@ export function createWorkspaceMcpServer(context: {
         "split_pdf",
         "extract_audio",
         "extract_frames",
+        "extract_contact_sheet",
         "create_zip",
         "transcode_media",
       ]),
@@ -502,7 +510,7 @@ export function createWorkspaceMcpServer(context: {
   // 8. workspace_render_html
   server.tool(
     "workspace_render_html",
-    "Bundle and render an HTML/CSS/JavaScript project (including SVG or animations) and export HTML or rendered output.",
+    "Bundle and render an HTML/CSS/JavaScript project (including SVG or animations) and export HTML, PNG, PDF, or MP4/WebM motion-graphics video (use window.__setTime(tSeconds) for deterministic frame animation).",
     {
       html: z.string().min(1),
       css: z.string().optional(),
@@ -510,9 +518,11 @@ export function createWorkspaceMcpServer(context: {
       title: z.string().optional(),
       width: z.number().int().min(100).max(3840).default(1280),
       height: z.number().int().min(100).max(2160).default(720),
-      exportFormat: z.enum(["html", "png", "pdf"]).default("html"),
+      exportFormat: z.enum(["html", "png", "pdf", "mp4", "webm"]).default("html"),
+      fps: z.number().int().min(1).max(60).default(24),
+      durationSeconds: z.number().positive().max(15).default(3),
       outputFilename: z.string().optional(),
-      waitMs: z.number().int().min(0).max(15000).default(8000),
+      waitMs: z.number().int().min(0).max(15000).default(10000),
     },
     async ({
       html,
@@ -522,6 +532,8 @@ export function createWorkspaceMcpServer(context: {
       width,
       height,
       exportFormat,
+      fps,
+      durationSeconds,
       outputFilename,
       waitMs,
     }) => {
@@ -539,6 +551,8 @@ export function createWorkspaceMcpServer(context: {
           width,
           height,
           exportFormat,
+          fps,
+          durationSeconds,
           outputFilename,
         },
         actor: "mcp",
@@ -883,6 +897,304 @@ export function createWorkspaceMcpServer(context: {
         return jsonResult({ error: `Artifact ${artifactId} not found` }, true);
       }
       return jsonResult({ deleted: true, artifactId });
+    }
+  );
+
+  // 18. workspace_edit_video
+  server.tool(
+    "workspace_edit_video",
+    "Edit an existing video with FFmpeg: trim, speed ramp, scale, color grade (cinematic/warm/cool/bw/vibrant presets + brightness/contrast/saturation/gamma/vignette), and mix audio.",
+    {
+      fileId: z.string().min(1).describe("Input video artifact ID"),
+      startTime: z.number().nonnegative().optional(),
+      endTime: z.number().positive().optional(),
+      speedFactor: z.number().positive().max(4).optional(),
+      width: z.number().int().positive().optional(),
+      height: z.number().int().positive().optional(),
+      colorGrade: z
+        .object({
+          preset: z.enum(["cinematic", "warm", "cool", "bw", "vibrant"]).optional(),
+          brightness: z.number().min(-1).max(1).optional(),
+          contrast: z.number().min(0).max(2).optional(),
+          saturation: z.number().min(0).max(3).optional(),
+          gamma: z.number().min(0.1).max(10).optional(),
+          vignette: z.boolean().optional(),
+        })
+        .optional(),
+      audioArtifactId: z.string().optional(),
+      exportFormat: z.enum(["mp4", "webm", "gif"]).default("mp4"),
+      outputFilename: z.string().default("edited_video.mp4"),
+      waitMs: z.number().int().min(0).max(15000).default(12000),
+    },
+    async (args) => {
+      const task = await createTask({
+        workspaceId,
+        userId,
+        type: "edit_video",
+        environment: "media",
+        description: `Edit video ${args.fileId}`,
+        payload: args,
+        actor: "mcp",
+      });
+      const latest =
+        args.waitMs > 0
+          ? await waitForTaskCompletion(task.id, workspaceId, args.waitMs)
+          : task;
+      const artifacts = await listArtifacts({ workspaceId, taskId: task.id });
+      const { enriched, extraBlocks } = await enrichArtifactsWithLinks(
+        workspaceId,
+        artifacts
+      );
+      return jsonResult(
+        {
+          jobId: latest.id,
+          status: latest.status,
+          errorMessage: latest.errorMessage,
+          generatedArtifacts: enriched,
+        },
+        false,
+        extraBlocks
+      );
+    }
+  );
+
+  // 19. workspace_video_contact_sheet
+  server.tool(
+    "workspace_video_contact_sheet",
+    "Extract evenly spaced frames from a video into a contact-sheet PNG grid and return it as an inline image so you can visually inspect video edits, transitions, and color grading.",
+    {
+      fileId: z.string().min(1),
+      columns: z.number().int().min(2).max(5).default(3),
+      rows: z.number().int().min(2).max(5).default(3),
+      waitMs: z.number().int().min(0).max(15000).default(10000),
+    },
+    async ({ fileId, columns, rows, waitMs }) => {
+      const task = await createTask({
+        workspaceId,
+        userId,
+        type: "process_file",
+        environment: "media",
+        description: `Extract ${columns}x${rows} contact sheet`,
+        payload: {
+          fileId,
+          operation: "extract_contact_sheet",
+          parameters: { columns, rows },
+        },
+        actor: "mcp",
+      });
+      const latest = await waitForTaskCompletion(task.id, workspaceId, waitMs);
+      const artifacts = await listArtifacts({ workspaceId, taskId: task.id });
+      const { enriched, extraBlocks } = await enrichArtifactsWithLinks(
+        workspaceId,
+        artifacts
+      );
+      return jsonResult(
+        {
+          jobId: latest.id,
+          status: latest.status,
+          errorMessage: latest.errorMessage,
+          contactSheet: enriched[0] ?? null,
+        },
+        false,
+        extraBlocks
+      );
+    }
+  );
+
+  // 20. workspace_composite_image
+  server.tool(
+    "workspace_composite_image",
+    "Composite multiple image layers deterministically with optional color-key background removal, resizing, brightness/saturation matching, positioning, and blend modes.",
+    {
+      backgroundArtifactId: z.string().optional(),
+      width: z.number().int().min(64).max(4096).default(1280),
+      height: z.number().int().min(64).max(4096).default(720),
+      backgroundColor: z.string().default("#ffffff"),
+      layers: z
+        .array(
+          z.object({
+            artifactId: z.string().min(1),
+            x: z.number().default(0),
+            y: z.number().default(0),
+            width: z.number().int().positive().optional(),
+            height: z.number().int().positive().optional(),
+            blend: z
+              .enum([
+                "over",
+                "multiply",
+                "screen",
+                "overlay",
+                "darken",
+                "lighten",
+                "soft-light",
+              ])
+              .default("over"),
+            brightness: z.number().positive().optional(),
+            saturation: z.number().nonnegative().optional(),
+            removeBackgroundColor: z
+              .object({
+                r: z.number().int().min(0).max(255),
+                g: z.number().int().min(0).max(255),
+                b: z.number().int().min(0).max(255),
+                tolerance: z.number().min(1).max(255).default(45),
+              })
+              .optional(),
+          })
+        )
+        .min(1),
+      exportFormat: z.enum(["png", "jpeg", "webp"]).default("png"),
+      outputFilename: z.string().default("composite.png"),
+      waitMs: z.number().int().min(0).max(15000).default(10000),
+    },
+    async (args) => {
+      const task = await createTask({
+        workspaceId,
+        userId,
+        type: "composite_image",
+        environment: "media",
+        description: `Composite ${args.layers.length} image layer(s)`,
+        payload: args,
+        actor: "mcp",
+      });
+      const latest = await waitForTaskCompletion(task.id, workspaceId, args.waitMs);
+      const artifacts = await listArtifacts({ workspaceId, taskId: task.id });
+      const { enriched, extraBlocks } = await enrichArtifactsWithLinks(
+        workspaceId,
+        artifacts
+      );
+      return jsonResult(
+        {
+          jobId: latest.id,
+          status: latest.status,
+          errorMessage: latest.errorMessage,
+          generatedArtifacts: enriched,
+        },
+        false,
+        extraBlocks
+      );
+    }
+  );
+
+  // 21. drive_status
+  server.tool(
+    "drive_status",
+    "Check whether Google Drive is connected to this workspace.",
+    {},
+    async () => {
+      const cfg = await getGoogleDriveConfig();
+      return jsonResult({
+        configured: Boolean(cfg?.clientId && cfg?.clientSecret),
+        connected: Boolean(cfg?.refreshToken),
+        email: cfg?.email ?? null,
+      });
+    }
+  );
+
+  // 22. drive_list
+  server.tool(
+    "drive_list",
+    "List or search files and folders in the user's connected Google Drive.",
+    {
+      query: z.string().optional().describe("Optional filename substring search"),
+      folderId: z.string().optional().describe("Optional parent folder ID"),
+      pageSize: z.number().int().min(1).max(100).default(25),
+    },
+    async ({ query, folderId, pageSize }) => {
+      try {
+        const files = await listDriveFiles({ query, folderId, pageSize });
+        return jsonResult({ files });
+      } catch (err) {
+        return jsonResult(
+          { error: err instanceof Error ? err.message : String(err) },
+          true
+        );
+      }
+    }
+  );
+
+  // 23. drive_create_folder
+  server.tool(
+    "drive_create_folder",
+    "Create a new folder in the user's Google Drive.",
+    {
+      name: z.string().min(1),
+      parentId: z.string().optional(),
+    },
+    async ({ name, parentId }) => {
+      try {
+        const folder = await createDriveFolder({ name, parentId });
+        return jsonResult({ folder });
+      } catch (err) {
+        return jsonResult(
+          { error: err instanceof Error ? err.message : String(err) },
+          true
+        );
+      }
+    }
+  );
+
+  // 24. drive_import_file
+  server.tool(
+    "drive_import_file",
+    "Import a file (e.g., video, image, PDF) directly from Google Drive into the execution workspace and return its artifactId.",
+    {
+      driveFileId: z.string().min(1),
+    },
+    async ({ driveFileId }) => {
+      try {
+        const downloaded = await downloadDriveFile(driveFileId);
+        const artifact = await createArtifactFromBytes({
+          workspaceId,
+          userId,
+          filename: downloaded.filename,
+          mimeType: downloaded.mimeType,
+          data: downloaded.bytes,
+          metadata: { source: "google_drive", driveFileId },
+          actor: "mcp",
+        });
+        return jsonResult({
+          artifactId: artifact.id,
+          filename: artifact.filename,
+          mimeType: artifact.mimeType,
+          sizeBytes: artifact.sizeBytes,
+        });
+      } catch (err) {
+        return jsonResult(
+          { error: err instanceof Error ? err.message : String(err) },
+          true
+        );
+      }
+    }
+  );
+
+  // 25. drive_export_artifact
+  server.tool(
+    "drive_export_artifact",
+    "Export a generated workspace artifact directly to the user's Google Drive (optionally inside a specific folder) and return the Drive link.",
+    {
+      artifactId: z.string().min(1),
+      parentFolderId: z.string().optional(),
+      filename: z.string().optional(),
+    },
+    async ({ artifactId, parentFolderId, filename }) => {
+      try {
+        const loaded = await readArtifactContent(artifactId, workspaceId);
+        if (!loaded) {
+          return jsonResult({ error: `Artifact ${artifactId} not found` }, true);
+        }
+        const uploaded = await uploadDriveFile({
+          filename: filename || loaded.artifact.filename,
+          mimeType: loaded.artifact.mimeType,
+          bytes: loaded.bytes,
+          parentId: parentFolderId,
+        });
+        return jsonResult({ uploaded });
+      } catch (err) {
+        return jsonResult(
+          { error: err instanceof Error ? err.message : String(err) },
+          true
+        );
+      }
     }
   );
 

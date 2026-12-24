@@ -2,13 +2,122 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { sanitizeFilename } from "../../src/lib/security";
-import { getChromeBinaryPath } from "../capabilities";
+import { getChromeBinaryPath, getFfmpegBinaryPath } from "../capabilities";
 import type { HandlerResult } from "./executeCode";
 
 const execFileAsync = promisify(execFile);
+
+async function captureMotionGraphicsFrames(params: {
+  chromeBin: string;
+  htmlUrl: string;
+  outDir: string;
+  width: number;
+  height: number;
+  fps: number;
+  durationSeconds: number;
+}): Promise<number> {
+  const port = 19222 + Math.floor(Math.random() * 1000);
+  const chrome = spawn(
+    params.chromeBin,
+    [
+      "--headless=new",
+      "--disable-gpu",
+      "--no-sandbox",
+      "--disable-dev-shm-usage",
+      `--remote-debugging-port=${port}`,
+      `--window-size=${params.width},${params.height}`,
+      params.htmlUrl,
+    ],
+    { stdio: "ignore" }
+  );
+
+  try {
+    let wsUrl: string | null = null;
+    for (let i = 0; i < 30; i++) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/json/list`);
+        const list = (await res.json()) as Array<{
+          type?: string;
+          webSocketDebuggerUrl?: string;
+        }>;
+        const page = list.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
+        if (page?.webSocketDebuggerUrl) {
+          wsUrl = page.webSocketDebuggerUrl;
+          break;
+        }
+      } catch {
+        // retry
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    if (!wsUrl) throw new Error("Failed to connect to Chrome DevTools Protocol");
+
+    const ws = new WebSocket(wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve());
+      ws.addEventListener("error", () => reject(new Error("CDP WebSocket error")));
+    });
+
+    let msgId = 1;
+    const sendCdp = (method: string, cdpParams: Record<string, unknown> = {}) =>
+      new Promise<Record<string, unknown>>((resolve, reject) => {
+        const id = msgId++;
+        const onMsg = (ev: MessageEvent) => {
+          const data = JSON.parse(String(ev.data)) as {
+            id?: number;
+            result?: Record<string, unknown>;
+            error?: { message?: string };
+          };
+          if (data.id === id) {
+            ws.removeEventListener("message", onMsg);
+            if (data.error) reject(new Error(data.error.message || "CDP error"));
+            else resolve(data.result || {});
+          }
+        };
+        ws.addEventListener("message", onMsg);
+        ws.send(JSON.stringify({ id, method, params: cdpParams }));
+      });
+
+    await sendCdp("Emulation.setDeviceMetricsOverride", {
+      width: params.width,
+      height: params.height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await new Promise((r) => setTimeout(r, 250));
+
+    const totalFrames = Math.max(1, Math.round(params.fps * params.durationSeconds));
+    const frameIntervalMs = 1000 / params.fps;
+
+    for (let f = 0; f < totalFrames; f++) {
+      const tSec = f / params.fps;
+      await sendCdp("Runtime.evaluate", {
+        expression: `if (typeof window.__setTime === "function") { window.__setTime(${tSec}); }`,
+      });
+      const shot = (await sendCdp("Page.captureScreenshot", {
+        format: "png",
+      })) as { data: string };
+      const framePath = path.join(
+        params.outDir,
+        `frame_${String(f).padStart(5, "0")}.png`
+      );
+      await fs.writeFile(framePath, Buffer.from(shot.data, "base64"));
+      await new Promise((r) => setTimeout(r, Math.min(40, frameIntervalMs)));
+    }
+
+    ws.close();
+    return totalFrames;
+  } finally {
+    try {
+      chrome.kill("SIGKILL");
+    } catch {
+      // ignore
+    }
+  }
+}
 
 export async function handleRenderHtml(params: {
   payload: Record<string, unknown>;
@@ -22,6 +131,11 @@ export async function handleRenderHtml(params: {
   const width = Number(params.payload.width || 1280);
   const height = Number(params.payload.height || 720);
   const exportFormat = String(params.payload.exportFormat || "html");
+  const fps = Math.min(60, Math.max(1, Number(params.payload.fps || 24)));
+  const durationSeconds = Math.min(
+    15,
+    Math.max(0.5, Number(params.payload.durationSeconds || 3))
+  );
   const outputFilename = sanitizeFilename(
     String(
       params.payload.outputFilename ||
@@ -87,6 +201,65 @@ ${js}
 
   try {
     await fs.writeFile(htmlPath, bundledHtml, "utf8");
+
+    if (exportFormat === "mp4" || exportFormat === "webm") {
+      const ffmpeg = await getFfmpegBinaryPath();
+      if (!ffmpeg) {
+        return {
+          status: "failed",
+          exitCode: 1,
+          durationMs: Date.now() - start,
+          errorMessage: "FFmpeg is required to encode motion graphics video",
+          artifacts: [],
+        };
+      }
+      const framesDir = path.join(tmpDir, "frames");
+      await fs.mkdir(framesDir, { recursive: true });
+      const totalFrames = await captureMotionGraphicsFrames({
+        chromeBin,
+        htmlUrl: `file://${htmlPath}`,
+        outDir: framesDir,
+        width,
+        height,
+        fps,
+        durationSeconds,
+      });
+      await execFileAsync(
+        ffmpeg,
+        [
+          "-y",
+          "-framerate",
+          String(fps),
+          "-i",
+          path.join(framesDir, "frame_%05d.png"),
+          "-c:v",
+          exportFormat === "mp4" ? "libx264" : "libvpx-vp9",
+          "-pix_fmt",
+          "yuv420p",
+          outPath,
+        ],
+        { timeout: 120000 }
+      );
+      const outBytes = await fs.readFile(outPath);
+      params.onLog(
+        "system",
+        `Rendered ${totalFrames} motion-graphics frames -> ${outputFilename} (${outBytes.length} bytes)`
+      );
+      return {
+        status: "completed",
+        exitCode: 0,
+        durationMs: Date.now() - start,
+        artifacts: [
+          {
+            filename: outputFilename,
+            data: outBytes,
+            metadata: { title, format: exportFormat, width, height, fps, durationSeconds },
+          },
+        ],
+        result: { format: exportFormat, title, width, height, fps, durationSeconds },
+      };
+    }
+
     const args = [
       "--headless=new",
       "--disable-gpu",
