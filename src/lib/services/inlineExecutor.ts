@@ -24,6 +24,12 @@ export async function tryInlineExecution(
   if (task.type !== "process_file" && task.type !== "render_html") {
     return false;
   }
+  if (
+    task.type === "render_html" &&
+    String(task.payload.exportFormat || "html") !== "html"
+  ) {
+    return false;
+  }
 
   const sandbox = await createTaskSandbox(task.id);
   try {

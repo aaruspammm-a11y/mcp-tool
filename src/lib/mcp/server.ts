@@ -476,6 +476,8 @@ export function createWorkspaceMcpServer(context: {
         } else if (waitMs > 1500) {
           latest = await waitForTaskCompletion(task.id, workspaceId, waitMs - 1500);
         }
+      } else if (latest.status === "running" && waitMs > 1500) {
+        latest = await waitForTaskCompletion(task.id, workspaceId, waitMs - 1500);
       }
       const artifacts = await listArtifacts({ workspaceId, taskId: task.id });
       const { enriched, extraBlocks } = await enrichArtifactsWithLinks(
@@ -550,6 +552,8 @@ export function createWorkspaceMcpServer(context: {
         } else if (waitMs > 1500) {
           latest = await waitForTaskCompletion(task.id, workspaceId, waitMs - 1500);
         }
+      } else if (latest.status === "running" && waitMs > 1500) {
+        latest = await waitForTaskCompletion(task.id, workspaceId, waitMs - 1500);
       }
       const artifacts = await listArtifacts({ workspaceId, taskId: task.id });
       const { enriched, extraBlocks } = await enrichArtifactsWithLinks(
