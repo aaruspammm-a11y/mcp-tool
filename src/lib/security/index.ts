@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import path from "node:path";
+import { verifyAccessToken } from "./oauth";
 
 const DEFAULT_DEV_SECRET = "dev-secret-change-me";
 
@@ -41,18 +42,34 @@ export function verifyMcpAuth(req: Request): {
     };
   }
   const token = extractBearerToken(req);
-  if (!token || !safeCompare(token, expected)) {
+  if (!token) {
     return {
       ok: false,
       userId: "",
       workspaceId: "",
-      error: "Unauthorized: invalid or missing Bearer token.",
+      error: "Unauthorized: missing Bearer token.",
+    };
+  }
+  if (safeCompare(token, expected)) {
+    return {
+      ok: true,
+      userId: "user_default",
+      workspaceId: "ws_default",
+    };
+  }
+  const oauth = verifyAccessToken(token);
+  if (oauth) {
+    return {
+      ok: true,
+      userId: oauth.sub,
+      workspaceId: oauth.workspaceId,
     };
   }
   return {
-    ok: true,
-    userId: "user_default",
-    workspaceId: "ws_default",
+    ok: false,
+    userId: "",
+    workspaceId: "",
+    error: "Unauthorized: invalid Bearer token.",
   };
 }
 

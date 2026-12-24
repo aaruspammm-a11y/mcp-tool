@@ -1,5 +1,6 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { verifyMcpAuth } from "@/lib/security";
+import { getPublicAppUrl } from "@/lib/security/oauth";
 import { createWorkspaceMcpServer } from "@/lib/mcp/server";
 
 export const dynamic = "force-dynamic";
@@ -27,10 +28,12 @@ function withCors(res: Response): Response {
 async function handleMcp(req: Request): Promise<Response> {
   const auth = verifyMcpAuth(req);
   if (!auth.ok) {
+    const appUrl = getPublicAppUrl(req);
     return new Response(JSON.stringify({ error: auth.error }), {
       status: 401,
       headers: {
         "Content-Type": "application/json",
+        "WWW-Authenticate": `Bearer resource_metadata="${appUrl}/.well-known/oauth-protected-resource"`,
         ...CORS_HEADERS,
       },
     });
