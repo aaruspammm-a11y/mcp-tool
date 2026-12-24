@@ -38,6 +38,12 @@ function getS3Client(): S3Client {
 }
 
 function getLocalStorageRoot(): string {
+  if (process.env.LOCAL_ARTIFACTS_DIR) {
+    return path.resolve(process.env.LOCAL_ARTIFACTS_DIR);
+  }
+  if (process.env.VERCEL) {
+    return "/tmp/mcp-artifacts";
+  }
   return path.resolve(process.cwd(), ".data/artifacts");
 }
 
