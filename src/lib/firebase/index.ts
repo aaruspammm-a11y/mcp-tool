@@ -53,6 +53,7 @@ export function getFirestoreDb(): Firestore {
           credential: cert(sa as unknown as string),
         });
   const db = getFirestore(app);
+  db.settings({ ignoreUndefinedProperties: true });
   globalForFirebase.__firebaseApp = app;
   globalForFirebase.__firestore = db;
   return db;
