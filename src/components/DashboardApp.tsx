@@ -307,10 +307,15 @@ export default function DashboardApp() {
         for (let i = 0; i < totalChunks; i++) {
           const slice = file.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
           const dataBase64 = arrayBufferToBase64(await slice.arrayBuffer());
-          const chunkRes = await fetch("/api/artifacts/upload-chunk", {
+          const chunkRes = await fetch("/api/artifacts/upload", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ artifactId, chunkIndex: i, dataBase64 }),
+            body: JSON.stringify({
+              action: "chunk",
+              artifactId,
+              chunkIndex: i,
+              dataBase64,
+            }),
           });
           if (!chunkRes.ok) {
             const errText = await chunkRes.text();
@@ -327,10 +332,11 @@ export default function DashboardApp() {
           });
         }
 
-        const finRes = await fetch("/api/artifacts/upload-finalize", {
+        const finRes = await fetch("/api/artifacts/upload", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            action: "finalize",
             artifactId,
             filename: file.name,
             mimeType: file.type || undefined,
