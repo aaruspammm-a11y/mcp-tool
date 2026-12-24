@@ -72,7 +72,11 @@ export async function runSandboxedProcess(params: {
   return new Promise((resolve) => {
     const child = spawn(params.cmd, params.args, {
       cwd: params.cwd,
-      env: scrubSandboxEnv({ HOME: params.cwd, TMPDIR: params.cwd }),
+      env: scrubSandboxEnv({
+        HOME: params.cwd,
+        TMPDIR: params.cwd,
+        NODE_PATH: path.resolve(process.cwd(), "node_modules"),
+      }),
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
     });

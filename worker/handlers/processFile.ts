@@ -127,7 +127,18 @@ export async function handleProcessFile(params: {
     ? String(params.payload.outputFilename)
     : undefined;
 
-  const primary = params.inputs[0];
+  let primary = params.inputs[0];
+  if (!primary && operation === "generate_pdf") {
+    const fallbackText = String(
+      parameters.text || parameters.content || parameters.title || "Generated PDF"
+    );
+    primary = {
+      id: "inline_text",
+      filename: "document.txt",
+      mimeType: "text/plain",
+      bytes: Buffer.from(fallbackText, "utf8"),
+    };
+  }
   if (!primary) {
     return {
       status: "failed",

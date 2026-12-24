@@ -41,11 +41,28 @@ export async function getFfprobeBinaryPath(): Promise<string | null> {
   return sys.available ? "ffprobe" : null;
 }
 
+export async function getChromeBinaryPath(): Promise<string | null> {
+  const candidates = [
+    process.env.CHROME_BIN,
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+  ].filter(Boolean) as string[];
+
+  const fs = await import("node:fs");
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
 export async function probeWorkerCapabilities(): Promise<WorkerCapabilities> {
-  const [python, node, ffmpegBin] = await Promise.all([
+  const [python, node, ffmpegBin, chromeBin] = await Promise.all([
     probeBinary("python3", ["--version"]),
     probeBinary("node", ["--version"]),
     getFfmpegBinaryPath(),
+    getChromeBinaryPath(),
   ]);
 
   const ffmpeg = ffmpegBin
@@ -65,8 +82,8 @@ export async function probeWorkerCapabilities(): Promise<WorkerCapabilities> {
       optimization: true,
     },
     browser: {
-      available: false,
-      engine: undefined,
+      available: Boolean(chromeBin),
+      engine: chromeBin ? "chromium-headless" : undefined,
     },
     audio: { available: ffmpeg.available },
     video: { available: ffmpeg.available },
