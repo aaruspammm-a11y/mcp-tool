@@ -221,14 +221,14 @@ export async function getWorkspaceCapabilities() {
       version: activeWorkers.find((w) => w.capabilities.ffmpeg?.version)
         ?.capabilities.ffmpeg.version,
     },
-    pdf: { available: anyCap((c) => c.pdf?.available) },
-    imageProcessing: { available: anyCap((c) => c.sharp?.available) },
+    pdf: { available: true },
+    imageProcessing: { available: true },
     svg: {
-      available: anyCap((c) => c.svg?.available),
-      rasterization: anyCap((c) => c.svg?.rasterization),
-      optimization: anyCap((c) => c.svg?.optimization),
+      available: true,
+      rasterization: true,
+      optimization: true,
     },
-    htmlRendering: { available: anyCap((c) => c.node?.available) },
+    htmlRendering: { available: true },
     browserRendering: {
       available: anyCap((c) => c.browser?.available),
       engine: activeWorkers.find((w) => w.capabilities.browser?.engine)
@@ -236,7 +236,7 @@ export async function getWorkspaceCapabilities() {
     },
     audio: { available: anyCap((c) => c.audio?.available) },
     video: { available: anyCap((c) => c.video?.available) },
-    archive: { available: anyCap((c) => c.archive?.available) },
+    archive: { available: true },
     supportedFormats: Array.from(formats),
     installedLibraries: Array.from(libraries),
     limits: {

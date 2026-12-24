@@ -22,18 +22,62 @@ import {
   getWorkspaceStatus,
   listTools,
 } from "@/lib/services/workers";
+import { tryInlineExecution } from "@/lib/services/inlineExecutor";
 import { getSignedUploadUrl } from "@/lib/storage";
 
-function jsonResult(data: unknown, isError = false) {
+type McpContentBlock =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string };
+
+function jsonResult(data: unknown, isError = false, extraBlocks: McpContentBlock[] = []) {
   return {
     content: [
       {
         type: "text" as const,
         text: JSON.stringify(data, null, 2),
       },
+      ...extraBlocks,
     ],
     isError,
   };
+}
+
+async function enrichArtifactsWithLinks(
+  workspaceId: string,
+  artifacts: Array<{ id: string; filename: string; mimeType: string; sizeBytes: number }>
+) {
+  const extraBlocks: McpContentBlock[] = [];
+  const enriched = await Promise.all(
+    artifacts.map(async (a) => {
+      const withUrl = await getArtifactWithDownloadUrl(a.id, workspaceId);
+      if (
+        a.mimeType === "image/png" ||
+        a.mimeType === "image/jpeg" ||
+        a.mimeType === "image/webp"
+      ) {
+        const loaded = await readArtifactContent(a.id, workspaceId);
+        if (loaded && loaded.bytes.length <= 2 * 1024 * 1024) {
+          extraBlocks.push({
+            type: "image",
+            data: loaded.bytes.toString("base64"),
+            mimeType: a.mimeType,
+          });
+        }
+      }
+      return {
+        artifactId: a.id,
+        filename: a.filename,
+        mimeType: a.mimeType,
+        sizeBytes: a.sizeBytes,
+        downloadUrl: withUrl?.downloadUrl ?? null,
+        previewUrl: withUrl?.previewUrl ?? null,
+        markdownLink: withUrl?.downloadUrl
+          ? `[Download ${a.filename}](${withUrl.downloadUrl})`
+          : null,
+      };
+    })
+  );
+  return { enriched, extraBlocks };
 }
 
 export function createWorkspaceMcpServer(context: {
@@ -360,9 +404,9 @@ export function createWorkspaceMcpServer(context: {
   // 7. workspace_process_file
   server.tool(
     "workspace_process_file",
-    "Process workspace files using installed utilities: resize/compress/convert images, rasterize SVG to PNG, wrap/trace PNG to SVG, generate/merge/split PDFs, extract audio/frames from video, or create ZIP archives.",
+    "Process workspace files using installed utilities: resize/compress/convert images, rasterize SVG to PNG, wrap/trace PNG to SVG, generate/merge/split PDFs, extract audio/frames from video, or create ZIP archives. For generate_pdf, fileId is optional if parameters.text or parameters.content is provided.",
     {
-      fileId: z.string().min(1).describe("Primary input artifact ID"),
+      fileId: z.string().optional().describe("Primary input artifact ID (optional for generate_pdf)"),
       additionalFileIds: z
         .array(z.string())
         .optional()
@@ -424,24 +468,32 @@ export function createWorkspaceMcpServer(context: {
         actor: "mcp",
       });
 
-      const latest =
-        waitMs > 0
-          ? await waitForTaskCompletion(task.id, workspaceId, waitMs)
-          : task;
+      let latest = await waitForTaskCompletion(task.id, workspaceId, Math.min(waitMs, 1500));
+      if (latest.status === "queued") {
+        const ranInline = await tryInlineExecution(task.id, workspaceId);
+        if (ranInline) {
+          latest = await waitForTaskCompletion(task.id, workspaceId, 500);
+        } else if (waitMs > 1500) {
+          latest = await waitForTaskCompletion(task.id, workspaceId, waitMs - 1500);
+        }
+      }
       const artifacts = await listArtifacts({ workspaceId, taskId: task.id });
+      const { enriched, extraBlocks } = await enrichArtifactsWithLinks(
+        workspaceId,
+        artifacts
+      );
 
-      return jsonResult({
-        jobId: latest.id,
-        status: latest.status,
-        errorMessage: latest.errorMessage,
-        result: latest.result,
-        generatedArtifacts: artifacts.map((a) => ({
-          artifactId: a.id,
-          filename: a.filename,
-          mimeType: a.mimeType,
-          sizeBytes: a.sizeBytes,
-        })),
-      });
+      return jsonResult(
+        {
+          jobId: latest.id,
+          status: latest.status,
+          errorMessage: latest.errorMessage,
+          result: latest.result,
+          generatedArtifacts: enriched,
+        },
+        false,
+        extraBlocks
+      );
     }
   );
 
@@ -490,24 +542,32 @@ export function createWorkspaceMcpServer(context: {
         actor: "mcp",
       });
 
-      const latest =
-        waitMs > 0
-          ? await waitForTaskCompletion(task.id, workspaceId, waitMs)
-          : task;
+      let latest = await waitForTaskCompletion(task.id, workspaceId, Math.min(waitMs, 1500));
+      if (latest.status === "queued") {
+        const ranInline = await tryInlineExecution(task.id, workspaceId);
+        if (ranInline) {
+          latest = await waitForTaskCompletion(task.id, workspaceId, 500);
+        } else if (waitMs > 1500) {
+          latest = await waitForTaskCompletion(task.id, workspaceId, waitMs - 1500);
+        }
+      }
       const artifacts = await listArtifacts({ workspaceId, taskId: task.id });
+      const { enriched, extraBlocks } = await enrichArtifactsWithLinks(
+        workspaceId,
+        artifacts
+      );
 
-      return jsonResult({
-        jobId: latest.id,
-        status: latest.status,
-        errorMessage: latest.errorMessage,
-        result: latest.result,
-        generatedArtifacts: artifacts.map((a) => ({
-          artifactId: a.id,
-          filename: a.filename,
-          mimeType: a.mimeType,
-          sizeBytes: a.sizeBytes,
-        })),
-      });
+      return jsonResult(
+        {
+          jobId: latest.id,
+          status: latest.status,
+          errorMessage: latest.errorMessage,
+          result: latest.result,
+          generatedArtifacts: enriched,
+        },
+        false,
+        extraBlocks
+      );
     }
   );
 
