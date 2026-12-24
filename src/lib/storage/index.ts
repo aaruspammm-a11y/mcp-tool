@@ -9,11 +9,12 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { signArtifactToken } from "@/lib/security";
+import { ensureTursoSchema, getTursoClient, isTursoEnabled } from "@/lib/db/turso";
 import { getFirestoreDb, isFirestoreEnabled } from "@/lib/firebase";
 
 export interface StoredObjectResult {
   storageKey: string;
-  storageBackend: "local" | "s3" | "firestore";
+  storageBackend: "local" | "s3" | "firestore" | "turso";
   sizeBytes: number;
   checksumSha256: string;
 }
@@ -89,6 +90,30 @@ export async function putArtifactBytes(
     };
   }
 
+  if (isTursoEnabled()) {
+    await ensureTursoSchema();
+    const client = getTursoClient();
+    const chunkSize = 500_000;
+    const totalChunks = Math.max(1, Math.ceil(data.length / chunkSize));
+    await client.execute({
+      sql: "INSERT OR REPLACE INTO artifact_blobs (artifact_id, storage_key, mime_type, size_bytes, total_chunks, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      args: [artifactId, storageKey, mimeType, data.length, totalChunks, Date.now()],
+    });
+    for (let i = 0; i < totalChunks; i++) {
+      const slice = data.subarray(i * chunkSize, (i + 1) * chunkSize);
+      await client.execute({
+        sql: "INSERT OR REPLACE INTO artifact_chunks (artifact_id, chunk_index, data_base64) VALUES (?, ?, ?)",
+        args: [artifactId, i, slice.toString("base64")],
+      });
+    }
+    return {
+      storageKey,
+      storageBackend: "turso",
+      sizeBytes: data.length,
+      checksumSha256,
+    };
+  }
+
   if (isFirestoreEnabled()) {
     const db = getFirestoreDb();
     const chunkSize = 600_000;
@@ -134,8 +159,24 @@ export async function putArtifactBytes(
 
 export async function getArtifactBytes(
   storageKey: string,
-  storageBackend: "local" | "s3" | "firestore"
+  storageBackend: "local" | "s3" | "firestore" | "turso"
 ): Promise<Buffer> {
+  if (storageBackend === "turso") {
+    await ensureTursoSchema();
+    const client = getTursoClient();
+    const parts = storageKey.split("/");
+    const artifactId = parts[1] || storageKey;
+    const res = await client.execute({
+      sql: "SELECT data_base64 FROM artifact_chunks WHERE artifact_id = ? ORDER BY chunk_index ASC",
+      args: [artifactId],
+    });
+    if (res.rows.length === 0) {
+      throw new Error("Artifact blob not found in Turso");
+    }
+    return Buffer.concat(
+      res.rows.map((r) => Buffer.from(String(r.data_base64), "base64"))
+    );
+  }
   if (storageBackend === "firestore") {
     const db = getFirestoreDb();
     const parts = storageKey.split("/");
@@ -175,8 +216,23 @@ export async function getArtifactBytes(
 
 export async function deleteArtifactBytes(
   storageKey: string,
-  storageBackend: "local" | "s3" | "firestore"
+  storageBackend: "local" | "s3" | "firestore" | "turso"
 ): Promise<void> {
+  if (storageBackend === "turso") {
+    await ensureTursoSchema();
+    const client = getTursoClient();
+    const parts = storageKey.split("/");
+    const artifactId = parts[1] || storageKey;
+    await client.execute({
+      sql: "DELETE FROM artifact_chunks WHERE artifact_id = ?",
+      args: [artifactId],
+    });
+    await client.execute({
+      sql: "DELETE FROM artifact_blobs WHERE artifact_id = ?",
+      args: [artifactId],
+    });
+    return;
+  }
   if (storageBackend === "firestore") {
     const db = getFirestoreDb();
     const parts = storageKey.split("/");
@@ -207,7 +263,7 @@ export async function deleteArtifactBytes(
 export async function getSignedDownloadUrl(
   artifactId: string,
   storageKey: string,
-  storageBackend: "local" | "s3" | "firestore",
+  storageBackend: "local" | "s3" | "firestore" | "turso",
   ttlSeconds = 3600
 ): Promise<{ url: string; expiresAt: string }> {
   const expiresAtMs = Date.now() + ttlSeconds * 1000;

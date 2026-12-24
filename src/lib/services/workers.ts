@@ -1,6 +1,7 @@
 import { desc, eq } from "drizzle-orm";
 import { getDbConnection } from "@/lib/db";
 import { ensureSeeded } from "@/lib/db/seed";
+import { isTursoEnabled } from "@/lib/db/turso";
 import { getFirestoreDb, isFirestoreEnabled } from "@/lib/firebase";
 import { listTasks } from "./tasks";
 
@@ -35,7 +36,7 @@ export interface WorkerRecord {
   createdAt: string;
 }
 
-const WORKER_STALE_MS = 45_000;
+const WORKER_STALE_MS = 90_000;
 
 function mapWorkerRow(row: {
   id: string;
@@ -332,6 +333,8 @@ export async function getWorkspaceStatus(workspaceId: string) {
     serviceVersion: "1.0.0",
     storageBackend: process.env.S3_BUCKET
       ? "s3"
+      : isTursoEnabled()
+      ? "turso"
       : isFirestoreEnabled()
       ? "firestore"
       : "local",

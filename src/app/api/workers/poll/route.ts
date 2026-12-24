@@ -22,11 +22,13 @@ export async function POST(req: Request) {
   }
 
   const task = await claimNextTask(parsed.data.workerId, parsed.data.workerType);
-  await heartbeatWorker({
-    id: parsed.data.workerId,
-    status: task ? "busy" : "online",
-    currentTaskId: task ? task.id : null,
-  });
+  if (task) {
+    await heartbeatWorker({
+      id: parsed.data.workerId,
+      status: "busy",
+      currentTaskId: task.id,
+    });
+  }
 
   return NextResponse.json({ task });
 }

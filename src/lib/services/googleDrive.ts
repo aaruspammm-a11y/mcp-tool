@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { ensureTursoSchema, getTursoClient, isTursoEnabled } from "@/lib/db/turso";
 import { getFirestoreDb, isFirestoreEnabled } from "@/lib/firebase";
 
 export interface GoogleDriveConfig {
@@ -16,7 +17,17 @@ const LOCAL_CONFIG_PATH = path.resolve(process.cwd(), ".data/google_drive.json")
 const DEFAULT_ROOT_FOLDER_NAME = "MCP";
 
 export async function getGoogleDriveConfig(): Promise<GoogleDriveConfig | null> {
-  if (isFirestoreEnabled()) {
+  if (isTursoEnabled()) {
+    await ensureTursoSchema();
+    const client = getTursoClient();
+    const res = await client.execute({
+      sql: "SELECT value_json FROM integrations WHERE key = ? LIMIT 1",
+      args: ["google_drive"],
+    });
+    if (res.rows.length > 0) {
+      return JSON.parse(String(res.rows[0].value_json)) as GoogleDriveConfig;
+    }
+  } else if (isFirestoreEnabled()) {
     const db = getFirestoreDb();
     const snap = await db.collection("integrations").doc("google_drive").get();
     if (snap.exists) {
@@ -50,7 +61,14 @@ export async function saveGoogleDriveConfig(
   };
   const merged: GoogleDriveConfig = { ...existing, ...update };
 
-  if (isFirestoreEnabled()) {
+  if (isTursoEnabled()) {
+    await ensureTursoSchema();
+    const client = getTursoClient();
+    await client.execute({
+      sql: "INSERT OR REPLACE INTO integrations (key, value_json, updated_at) VALUES (?, ?, ?)",
+      args: ["google_drive", JSON.stringify(merged), Date.now()],
+    });
+  } else if (isFirestoreEnabled()) {
     const db = getFirestoreDb();
     await db.collection("integrations").doc("google_drive").set(merged, { merge: true });
   } else {
@@ -67,7 +85,14 @@ export async function disconnectGoogleDrive(): Promise<void> {
     clientId: existing.clientId,
     clientSecret: existing.clientSecret,
   };
-  if (isFirestoreEnabled()) {
+  if (isTursoEnabled()) {
+    await ensureTursoSchema();
+    const client = getTursoClient();
+    await client.execute({
+      sql: "INSERT OR REPLACE INTO integrations (key, value_json, updated_at) VALUES (?, ?, ?)",
+      args: ["google_drive", JSON.stringify(cleared), Date.now()],
+    });
+  } else if (isFirestoreEnabled()) {
     const db = getFirestoreDb();
     await db.collection("integrations").doc("google_drive").set(cleared);
   } else {

@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireWorkerAuth } from "@/lib/api/auth";
+import { ensureTursoSchema, getTursoClient, isTursoEnabled } from "@/lib/db/turso";
+import { getDbConnection } from "@/lib/db";
 import { getFirestoreDb, isFirestoreEnabled } from "@/lib/firebase";
 import { getTaskById } from "@/lib/services/tasks";
 import { inferMimeType } from "@/lib/services/mime";
@@ -42,6 +44,51 @@ export async function POST(
   const { artifactId, totalChunks, sizeBytes, metadata } = parsed.data;
   const safeName = sanitizeFilename(parsed.data.filename);
   const mimeType = inferMimeType(safeName, parsed.data.mimeType);
+
+  if (isTursoEnabled()) {
+    await ensureTursoSchema();
+    const client = getTursoClient();
+    const storageKey = `${task.workspaceId}/${artifactId}/${safeName}`;
+    await client.execute({
+      sql: "INSERT OR REPLACE INTO artifact_blobs (artifact_id, storage_key, mime_type, size_bytes, total_chunks, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      args: [artifactId, storageKey, mimeType, sizeBytes, totalChunks, Date.now()],
+    });
+    const now = new Date();
+    const { db, schema } = getDbConnection();
+    await db.insert(schema.artifacts).values({
+      id: artifactId,
+      workspaceId: task.workspaceId,
+      userId: task.userId,
+      taskId: task.id,
+      filename: safeName,
+      folder: "",
+      mimeType,
+      sizeBytes,
+      storageKey,
+      storageBackend: "turso",
+      checksumSha256: null,
+      previewArtifactId: null,
+      metadataJson: metadata ? JSON.stringify(metadata) : null,
+      verificationStatus: "unverified",
+      createdAt: now,
+    });
+    return NextResponse.json({
+      ok: true,
+      artifact: {
+        id: artifactId,
+        workspaceId: task.workspaceId,
+        userId: task.userId,
+        taskId: task.id,
+        filename: safeName,
+        folder: "",
+        mimeType,
+        sizeBytes,
+        storageKey,
+        storageBackend: "turso",
+        createdAt: now.toISOString(),
+      },
+    });
+  }
 
   if (isFirestoreEnabled()) {
     const db = getFirestoreDb();

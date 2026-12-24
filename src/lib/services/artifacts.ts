@@ -33,7 +33,7 @@ export interface ArtifactRecord {
   mimeType: string;
   sizeBytes: number;
   storageKey: string;
-  storageBackend: "local" | "s3" | "firestore";
+  storageBackend: "local" | "s3" | "firestore" | "turso";
   checksumSha256: string | null;
   previewArtifactId: string | null;
   metadata: Record<string, unknown> | null;
@@ -70,7 +70,7 @@ function mapArtifactRow(row: {
     mimeType: row.mimeType,
     sizeBytes: row.sizeBytes,
     storageKey: row.storageKey,
-    storageBackend: row.storageBackend as "local" | "s3" | "firestore",
+    storageBackend: row.storageBackend as "local" | "s3" | "firestore" | "turso",
     checksumSha256: row.checksumSha256,
     previewArtifactId: row.previewArtifactId,
     metadata: row.metadataJson ? JSON.parse(row.metadataJson) : null,

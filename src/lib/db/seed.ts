@@ -1,4 +1,5 @@
 import { getDbConnection } from "./index";
+import { ensureTursoSchema, isTursoEnabled } from "./turso";
 import { getFirestoreDb, isFirestoreEnabled } from "@/lib/firebase";
 
 const DEFAULT_TOOLS = [
@@ -80,6 +81,9 @@ let seeded = false;
 
 export async function ensureSeeded(): Promise<void> {
   if (seeded) return;
+  if (isTursoEnabled()) {
+    await ensureTursoSchema();
+  }
   if (isFirestoreEnabled()) {
     const fsDb = getFirestoreDb();
     const existing = await fsDb.collection("tool_registry").limit(1).get();

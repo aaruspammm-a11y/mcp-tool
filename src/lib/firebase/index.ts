@@ -34,7 +34,10 @@ function loadServiceAccountJson(): Record<string, unknown> | null {
   return null;
 }
 
+import { isTursoEnabled } from "@/lib/db/turso";
+
 export function isFirestoreEnabled(): boolean {
+  if (isTursoEnabled()) return false;
   return Boolean(loadServiceAccountJson());
 }
 

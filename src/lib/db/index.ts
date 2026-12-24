@@ -3,9 +3,11 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { drizzle as drizzleSqlite } from "drizzle-orm/better-sqlite3";
 import { drizzle as drizzlePg } from "drizzle-orm/node-postgres";
+import { drizzle as drizzleLibsql } from "drizzle-orm/libsql";
 import { Pool } from "pg";
 import * as sqliteSchema from "./schema.sqlite";
 import * as pgSchema from "./schema.pg";
+import { getTursoClient, isTursoEnabled } from "./turso";
 
 const globalForDb = globalThis as unknown as {
   __workspaceDb?: ReturnType<typeof createDbConnection>;
@@ -155,6 +157,17 @@ function initSqliteTables(sqlite: Database.Database) {
 
 function createDbConnection() {
   const dbUrl = process.env.DATABASE_URL;
+
+  if (isTursoEnabled()) {
+    const client = getTursoClient();
+    const db = drizzleLibsql(client, { schema: sqliteSchema });
+    return {
+      dialect: "turso" as const,
+      db: db as unknown as ReturnType<typeof drizzleSqlite<typeof sqliteSchema>>,
+      schema: sqliteSchema,
+      turso: client,
+    };
+  }
 
   if (isPostgresUrl(dbUrl)) {
     const pool = new Pool({ connectionString: dbUrl });

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireWorkerAuth } from "@/lib/api/auth";
+import { ensureTursoSchema, getTursoClient, isTursoEnabled } from "@/lib/db/turso";
 import { getFirestoreDb, isFirestoreEnabled } from "@/lib/firebase";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -24,7 +25,14 @@ export async function POST(req: Request) {
   }
 
   const { artifactId, chunkIndex, dataBase64 } = parsed.data;
-  if (isFirestoreEnabled()) {
+  if (isTursoEnabled()) {
+    await ensureTursoSchema();
+    const client = getTursoClient();
+    await client.execute({
+      sql: "INSERT OR REPLACE INTO artifact_chunks (artifact_id, chunk_index, data_base64) VALUES (?, ?, ?)",
+      args: [artifactId, chunkIndex, dataBase64],
+    });
+  } else if (isFirestoreEnabled()) {
     const db = getFirestoreDb();
     await db
       .collection("artifact_blobs")

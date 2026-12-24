@@ -293,6 +293,7 @@ async function main() {
     running = false;
   });
 
+  let lastHeartbeat = Date.now();
   while (running) {
     try {
       const res = await apiFetch("/api/workers/poll", {
@@ -315,14 +316,27 @@ async function main() {
         console.log(`[worker] Executing task ${json.task.id} (${json.task.type})`);
         await executeTask(json.task);
         console.log(`[worker] Finished task ${json.task.id}`);
+        lastHeartbeat = Date.now();
         continue;
+      }
+
+      if (Date.now() - lastHeartbeat > 30_000) {
+        await apiFetch("/api/workers/heartbeat", {
+          method: "POST",
+          body: JSON.stringify({
+            id: WORKER_ID,
+            status: "online",
+            currentTaskId: null,
+          }),
+        }).catch(() => {});
+        lastHeartbeat = Date.now();
       }
     } catch (err) {
       console.error(
         `[worker] Poll error: ${err instanceof Error ? err.message : err}`
       );
     }
-    await new Promise((r) => setTimeout(r, 800));
+    await new Promise((r) => setTimeout(r, 4000));
   }
 }
 
