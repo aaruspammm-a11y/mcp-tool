@@ -171,6 +171,13 @@ export default function DashboardApp() {
   } | null>(null);
   const [googleClientId, setGoogleClientId] = useState("");
   const [googleClientSecret, setGoogleClientSecret] = useState("");
+  const [uploadState, setUploadState] = useState<{
+    active: boolean;
+    filename: string;
+    progress: number;
+    error: string | null;
+    doneMessage: string | null;
+  } | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
@@ -252,13 +259,107 @@ export default function DashboardApp() {
     void refreshAll();
   }
 
+  function arrayBufferToBase64(buf: ArrayBuffer): string {
+    const bytes = new Uint8Array(buf);
+    let binary = "";
+    const step = 0x8000;
+    for (let i = 0; i < bytes.length; i += step) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + step));
+    }
+    return btoa(binary);
+  }
+
   async function handleUploadFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
     if (!file) return;
-    const form = new FormData();
-    form.append("file", file);
-    await fetch("/api/artifacts", { method: "POST", body: form });
-    void refreshAll();
+    inputEl.value = "";
+
+    setUploadState({
+      active: true,
+      filename: file.name,
+      progress: 0,
+      error: null,
+      doneMessage: null,
+    });
+
+    try {
+      const CHUNK_SIZE = 500 * 1024;
+      if (file.size <= 1024 * 1024) {
+        const form = new FormData();
+        form.append("file", file);
+        const res = await fetch("/api/artifacts", { method: "POST", body: form });
+        if (!res.ok) {
+          const errText = await res.text();
+          throw new Error(`Upload failed (HTTP ${res.status}): ${errText}`);
+        }
+        setUploadState({
+          active: false,
+          filename: file.name,
+          progress: 100,
+          error: null,
+          doneMessage: `Uploaded ${file.name} (${formatBytes(file.size)})`,
+        });
+      } else {
+        const artifactId = `art_${crypto.randomUUID()}`;
+        const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+
+        for (let i = 0; i < totalChunks; i++) {
+          const slice = file.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+          const dataBase64 = arrayBufferToBase64(await slice.arrayBuffer());
+          const chunkRes = await fetch("/api/artifacts/upload-chunk", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ artifactId, chunkIndex: i, dataBase64 }),
+          });
+          if (!chunkRes.ok) {
+            const errText = await chunkRes.text();
+            throw new Error(
+              `Chunk ${i + 1}/${totalChunks} failed (HTTP ${chunkRes.status}): ${errText}`
+            );
+          }
+          setUploadState({
+            active: true,
+            filename: file.name,
+            progress: Math.round(((i + 1) / totalChunks) * 100),
+            error: null,
+            doneMessage: null,
+          });
+        }
+
+        const finRes = await fetch("/api/artifacts/upload-finalize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            artifactId,
+            filename: file.name,
+            mimeType: file.type || undefined,
+            totalChunks,
+            sizeBytes: file.size,
+          }),
+        });
+        if (!finRes.ok) {
+          const errText = await finRes.text();
+          throw new Error(`Finalize failed (HTTP ${finRes.status}): ${errText}`);
+        }
+        setUploadState({
+          active: false,
+          filename: file.name,
+          progress: 100,
+          error: null,
+          doneMessage: `Uploaded ${file.name} (${formatBytes(file.size)}) — Artifact ID: ${artifactId}`,
+        });
+      }
+      await refreshAll();
+    } catch (err) {
+      setUploadState({
+        active: false,
+        filename: file.name,
+        progress: 0,
+        error: err instanceof Error ? err.message : String(err),
+        doneMessage: null,
+      });
+    }
   }
 
   async function handleInspectArtifact(art: ArtifactItem) {
@@ -634,14 +735,51 @@ export default function DashboardApp() {
                 </p>
                 <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium cursor-pointer hover:bg-blue-500">
                   <Upload className="w-3.5 h-3.5" />
-                  Upload File
+                  {uploadState?.active ? "Uploading..." : "Upload File"}
                   <input
                     type="file"
                     className="hidden"
+                    disabled={Boolean(uploadState?.active)}
                     onChange={(e) => void handleUploadFile(e)}
                   />
                 </label>
               </div>
+
+              {uploadState && (
+                <div
+                  className={`p-3 rounded-lg border text-xs space-y-1.5 ${
+                    uploadState.error
+                      ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                      : uploadState.doneMessage
+                      ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                      : "bg-blue-500/10 border-blue-500/30 text-blue-200"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium truncate">
+                      {uploadState.error
+                        ? `Upload failed: ${uploadState.filename}`
+                        : uploadState.doneMessage
+                        ? uploadState.doneMessage
+                        : `Uploading ${uploadState.filename}...`}
+                    </span>
+                    {!uploadState.error && !uploadState.doneMessage && (
+                      <span className="font-mono">{uploadState.progress}%</span>
+                    )}
+                  </div>
+                  {uploadState.error && (
+                    <div className="text-[11px] opacity-90">{uploadState.error}</div>
+                  )}
+                  {uploadState.active && (
+                    <div className="w-full h-1.5 rounded-full bg-black/30 overflow-hidden">
+                      <div
+                        className="h-full bg-blue-500 transition-all duration-150"
+                        style={{ width: `${uploadState.progress}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
                 <table className="w-full text-left text-xs">
