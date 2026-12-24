@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireWorkerAuth } from "@/lib/api/auth";
-import { createArtifactFromBytes } from "@/lib/services/artifacts";
+import { createArtifactFromBytes, getArtifactById } from "@/lib/services/artifacts";
 import { completeTask, getTaskById } from "@/lib/services/tasks";
 import { heartbeatWorker } from "@/lib/services/workers";
 
@@ -24,6 +24,7 @@ const CompleteSchema = z.object({
       })
     )
     .optional(),
+  preUploadedArtifactIds: z.array(z.string()).optional(),
 });
 
 export async function POST(
@@ -46,6 +47,12 @@ export async function POST(
   }
 
   const createdArtifacts = [];
+  if (parsed.data.preUploadedArtifactIds) {
+    for (const artId of parsed.data.preUploadedArtifactIds) {
+      const existing = await getArtifactById(artId, task.workspaceId);
+      if (existing) createdArtifacts.push(existing);
+    }
+  }
   if (parsed.data.artifacts) {
     for (const item of parsed.data.artifacts) {
       const bytes = Buffer.from(item.contentBase64, "base64");

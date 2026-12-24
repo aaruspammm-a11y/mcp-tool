@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import os from "node:os";
 import { probeWorkerCapabilities } from "./capabilities";
 import {
@@ -187,6 +188,46 @@ async function executeTask(task: {
 
     await flushLogs();
 
+    const INLINE_LIMIT = 1_500_000;
+    const CHUNK_SIZE = 500_000;
+    const inlineArtifacts = [];
+    const preUploadedArtifactIds: string[] = [];
+
+    for (const a of result.artifacts) {
+      if (a.data.length <= INLINE_LIMIT) {
+        inlineArtifacts.push({
+          filename: a.filename,
+          contentBase64: a.data.toString("base64"),
+          metadata: a.metadata,
+        });
+      } else {
+        const artifactId = `art_${crypto.randomUUID()}`;
+        const totalChunks = Math.ceil(a.data.length / CHUNK_SIZE);
+        for (let i = 0; i < totalChunks; i++) {
+          const slice = a.data.subarray(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+          await apiFetch(`/api/workers/jobs/${task.id}/artifact-chunk`, {
+            method: "POST",
+            body: JSON.stringify({
+              artifactId,
+              chunkIndex: i,
+              dataBase64: slice.toString("base64"),
+            }),
+          });
+        }
+        await apiFetch(`/api/workers/jobs/${task.id}/artifact-finalize`, {
+          method: "POST",
+          body: JSON.stringify({
+            artifactId,
+            filename: a.filename,
+            totalChunks,
+            sizeBytes: a.data.length,
+            metadata: a.metadata,
+          }),
+        });
+        preUploadedArtifactIds.push(artifactId);
+      }
+    }
+
     await apiFetch(`/api/workers/jobs/${task.id}/complete`, {
       method: "POST",
       body: JSON.stringify({
@@ -196,11 +237,8 @@ async function executeTask(task: {
         durationMs: result.durationMs,
         errorMessage: result.errorMessage ?? null,
         result: result.result ?? {},
-        artifacts: result.artifacts.map((a) => ({
-          filename: a.filename,
-          contentBase64: a.data.toString("base64"),
-          metadata: a.metadata,
-        })),
+        artifacts: inlineArtifacts,
+        preUploadedArtifactIds,
       }),
     });
   } catch (err) {
