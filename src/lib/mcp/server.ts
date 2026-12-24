@@ -26,6 +26,7 @@ import { tryInlineExecution } from "@/lib/services/inlineExecutor";
 import {
   createDriveFolder,
   downloadDriveFile,
+  ensureRootFolder,
   getGoogleDriveConfig,
   listDriveFiles,
   uploadDriveFile,
@@ -1078,14 +1079,26 @@ export function createWorkspaceMcpServer(context: {
   // 21. drive_status
   server.tool(
     "drive_status",
-    "Check whether Google Drive is connected to this workspace.",
+    "Check whether Google Drive is connected to this workspace and inspect the dedicated MCP root folder. Access is strictly restricted to that MCP folder and its subfolders.",
     {},
     async () => {
       const cfg = await getGoogleDriveConfig();
+      let rootFolder = null;
+      if (cfg?.refreshToken) {
+        try {
+          rootFolder = await ensureRootFolder();
+        } catch {
+          // ignore
+        }
+      }
       return jsonResult({
         configured: Boolean(cfg?.clientId && cfg?.clientSecret),
         connected: Boolean(cfg?.refreshToken),
         email: cfg?.email ?? null,
+        rootFolderId: rootFolder?.id ?? cfg?.rootFolderId ?? null,
+        rootFolderName: rootFolder?.name ?? cfg?.rootFolderName ?? "MCP",
+        rootFolderUrl: rootFolder?.webViewLink ?? null,
+        accessPolicy: "Strictly restricted to the dedicated MCP folder and its subfolders",
       });
     }
   );
@@ -1093,16 +1106,16 @@ export function createWorkspaceMcpServer(context: {
   // 22. drive_list
   server.tool(
     "drive_list",
-    "List or search files and folders in the user's connected Google Drive.",
+    "List or search files and folders STRICTLY inside the dedicated MCP Google Drive folder (or a subfolder inside it). Cannot access unrelated or shared files outside MCP.",
     {
       query: z.string().optional().describe("Optional filename substring search"),
-      folderId: z.string().optional().describe("Optional parent folder ID"),
+      folderId: z.string().optional().describe("Optional subfolder ID inside MCP"),
       pageSize: z.number().int().min(1).max(100).default(25),
     },
     async ({ query, folderId, pageSize }) => {
       try {
-        const files = await listDriveFiles({ query, folderId, pageSize });
-        return jsonResult({ files });
+        const result = await listDriveFiles({ query, folderId, pageSize });
+        return jsonResult(result);
       } catch (err) {
         return jsonResult(
           { error: err instanceof Error ? err.message : String(err) },
@@ -1115,7 +1128,7 @@ export function createWorkspaceMcpServer(context: {
   // 23. drive_create_folder
   server.tool(
     "drive_create_folder",
-    "Create a new folder in the user's Google Drive.",
+    "Create a new subfolder inside the dedicated MCP Google Drive folder (cannot create folders outside MCP).",
     {
       name: z.string().min(1),
       parentId: z.string().optional(),
@@ -1136,7 +1149,7 @@ export function createWorkspaceMcpServer(context: {
   // 24. drive_import_file
   server.tool(
     "drive_import_file",
-    "Import a file (e.g., video, image, PDF) directly from Google Drive into the execution workspace and return its artifactId.",
+    "Import a file from inside the dedicated MCP Google Drive folder into the execution workspace. Rejects any file outside MCP.",
     {
       driveFileId: z.string().min(1),
     },
@@ -1170,7 +1183,7 @@ export function createWorkspaceMcpServer(context: {
   // 25. drive_export_artifact
   server.tool(
     "drive_export_artifact",
-    "Export a generated workspace artifact directly to the user's Google Drive (optionally inside a specific folder) and return the Drive link.",
+    "Export a generated workspace artifact directly into the dedicated MCP Google Drive folder (or a subfolder inside MCP) and return the Drive link.",
     {
       artifactId: z.string().min(1),
       parentFolderId: z.string().optional(),

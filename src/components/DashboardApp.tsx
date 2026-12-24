@@ -165,6 +165,9 @@ export default function DashboardApp() {
     connected: boolean;
     email: string | null;
     clientId: string;
+    rootFolderId?: string | null;
+    rootFolderName?: string | null;
+    rootFolderUrl?: string | null;
   } | null>(null);
   const [googleClientId, setGoogleClientId] = useState("");
   const [googleClientSecret, setGoogleClientSecret] = useState("");
@@ -835,21 +838,45 @@ export default function DashboardApp() {
                 </div>
 
                 {googleStatus?.connected && (
-                  <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs flex items-center justify-between">
-                    <span>
-                      Connected as <strong>{googleStatus.email || "Google Account"}</strong>
-                    </span>
-                    <button
-                      onClick={async () => {
-                        await fetch("/api/integrations/google/status", {
-                          method: "DELETE",
-                        });
-                        void refreshAll();
-                      }}
-                      className="text-rose-400 hover:underline"
-                    >
-                      Disconnect
-                    </button>
+                  <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span>
+                        Connected as <strong>{googleStatus.email || "Google Account"}</strong>
+                      </span>
+                      <button
+                        onClick={async () => {
+                          await fetch("/api/integrations/google/status", {
+                            method: "DELETE",
+                          });
+                          void refreshAll();
+                        }}
+                        className="text-rose-400 hover:underline"
+                      >
+                        Disconnect
+                      </button>
+                    </div>
+                    {googleStatus.rootFolderId && (
+                      <div className="text-[var(--text-muted)]">
+                        Locked Folder:{" "}
+                        <strong className="text-[var(--text)]">
+                          {googleStatus.rootFolderName || "MCP"}
+                        </strong>{" "}
+                        (<code className="font-mono">{googleStatus.rootFolderId}</code>)
+                        {googleStatus.rootFolderUrl && (
+                          <>
+                            {" "}·{" "}
+                            <a
+                              href={googleStatus.rootFolderUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-blue-400 hover:underline"
+                            >
+                              Open folder in Drive
+                            </a>
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
