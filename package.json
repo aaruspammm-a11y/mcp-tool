@@ -1,0 +1,52 @@
+{
+  "name": "chatgpt-execution-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --turbopack",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "worker": "tsx worker/index.ts",
+    "agent:mac": "tsx agent-mac/index.ts",
+    "db:push:sqlite": "drizzle-kit push --config=drizzle.sqlite.config.ts",
+    "db:push:pg": "drizzle-kit push --config=drizzle.pg.config.ts",
+    "test:e2e": "tsx scripts/acceptance-tests.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.750.0",
+    "@aws-sdk/s3-request-presigner": "^3.750.0",
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "@resvg/resvg-js": "^2.6.2",
+    "archiver": "^7.0.1",
+    "better-sqlite3": "^11.8.1",
+    "drizzle-orm": "^0.41.0",
+    "fast-xml-parser": "^5.0.8",
+    "ffmpeg-static": "^5.2.0",
+    "ffprobe-static": "^3.1.0",
+    "lucide-react": "^0.475.0",
+    "next": "^15.2.4",
+    "pdf-lib": "^1.17.1",
+    "pg": "^8.14.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "sharp": "^0.33.5",
+    "svgo": "^3.3.2",
+    "tsx": "^4.19.3",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.0.14",
+    "@types/archiver": "^6.0.3",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.13.10",
+    "@types/pg": "^8.11.11",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "drizzle-kit": "^0.30.6",
+    "eslint": "^9.22.0",
+    "eslint-config-next": "^15.2.4",
+    "tailwindcss": "^4.0.14",
+    "typescript": "^5.8.2"
+  }
+}
